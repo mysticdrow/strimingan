@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
-import { Connect, ModelPicker } from './Assistant.tsx';
+import { Connect, ModelPicker, UsageLink } from './Assistant.tsx';
 import { t } from './i18n.ts';
 import { CountryPicker, Dialog, ServicePicker } from './parts.tsx';
 import { LANGUAGES } from '../shared/i18n.ts';
 import { useStore } from './state.tsx';
+import { PROVIDER_NAMES } from '../shared/types.ts';
 
 export function Settings({ onClose }: { onClose: () => void }) {
   const { settings, auth, act, notify } = useStore();
@@ -41,9 +42,9 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <h3>{t.assistant}</h3>
         {auth.connected ? (
           <>
-            <p>{t.connectedAccount(auth.email ?? t.noEmail)} <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">{t.manageLimit}</a></p>
+            <p>{auth.provider === 'chatgpt' ? t.connectedAccount(auth.email ?? t.noEmail) : t.connectedKey(PROVIDER_NAMES[auth.provider])} <UsageLink provider={auth.provider} /></p>
             <ModelPicker />
-            <div className="row">
+            {auth.provider === 'chatgpt' ? <div className="row">
               <button
                 className="button quiet"
                 onClick={() => void act(async () => {
@@ -54,7 +55,9 @@ export function Settings({ onClose }: { onClose: () => void }) {
                 {t.logOut}
               </button>
               <a className="button quiet" href="/api/login?switch">{t.otherAccount}</a>
-            </div>
+            </div> : (
+              <button className="button quiet" onClick={() => void act(() => api('DELETE', '/key'))}>{t.removeKey}</button>
+            )}
           </>
         ) : (
           <Connect />

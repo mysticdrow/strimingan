@@ -96,11 +96,17 @@ const DEFINITIONS = [
     object({ services: strings('Service codes.') }, ['services'])],
 ] as const;
 
+const FUNCTIONS = DEFINITIONS.map(([name, description, parameters]) => ({ type: 'function', name, description, parameters }));
+
+/** For API keys. Without `strict: false` every optional parameter would count as required. */
+export const PLAIN_TOOLS = FUNCTIONS.map((tool) => ({ ...tool, strict: false }));
+
+/** For the ChatGPT plan. */
 export const TOOL_NAMESPACE = {
   type: 'namespace',
   name: 'strimingan',
   description: "The user's film app: catalogue, ratings, lists and what is on screen.",
-  tools: DEFINITIONS.map(([name, description, parameters]) => ({ type: 'function', name, description, parameters })),
+  tools: FUNCTIONS,
 };
 
 // --- Execution ------------------------------------------------------------------------

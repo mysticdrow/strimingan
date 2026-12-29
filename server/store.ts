@@ -252,7 +252,7 @@ export function updateSettings(patch: Record<string, unknown>): void {
     next.services = [...new Set(patch.services as string[])];
   if (typeof patch.includePaid === 'boolean') next.includePaid = patch.includePaid;
   if (text(patch.theme, /^(auto|light|dark)$/)) next.theme = patch.theme as Settings['theme'];
-  if (patch.model === null || text(patch.model, /^[\w.:-]{1,80}$/)) next.model = patch.model as string | null;
+  if (patch.model === null || text(patch.model, /^[\w.:/~-]{1,120}$/)) next.model = patch.model as string | null;
   if (patch.effort === null || text(patch.effort, /^[a-z]{1,20}$/)) next.effort = patch.effort as string | null;
   if (patch.tmdbKey === null || text(patch.tmdbKey, /^[\w.-]{20,400}$/)) next.tmdbKey = patch.tmdbKey as string | null;
   settingsFile.write(next);

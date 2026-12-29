@@ -300,7 +300,8 @@ details > summary { cursor: pointer; }
 .list-tabs span { opacity: 0.65; margin-left: 4px; }
 .list-tabs .add { background: none; box-shadow: inset 0 0 0 1px var(--line); }
 .list-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 16px; margin-bottom: 10px; }
-.list-head > div:first-child { display: grid; gap: 6px; max-width: 64ch; }
+.list-head > div:first-child { flex: 1 1 300px; display: grid; gap: 6px; }
+.list-head p { max-width: 64ch; }
 .list-head h1 { margin: 0; }
 
 /* Assistant */
@@ -336,6 +337,8 @@ details > summary { cursor: pointer; }
 .connect { display: grid; gap: 14px; justify-items: start; }
 .chatgpt-button { padding: 11px 20px; border-radius: 10px; background: #000; color: #fff; font-weight: 600; text-decoration: none; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.18); }
 .chatgpt-button:hover { background: #222; }
+.key-form { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.key-form input { flex: 1 1 200px; min-width: 0; }
 .composer { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; padding: 14px 18px; border-top: 1px solid var(--line); }
 .composer textarea { resize: none; field-sizing: content; max-height: 200px; min-height: 58px; }
 .composer > p, .model-bar { grid-column: 1 / -1; }

@@ -1,14 +1,13 @@
-import { accessToken, authStatus } from './auth.ts';
 import { cached } from './cache.ts';
 import { lastOpen, newChat, readChat, rememberOpen, removeChat, savedChats, writeChat, type Chat, type Item } from './chats.ts';
+import { connection, route, type Route } from './connection.ts';
 import { UserError } from './errors.ts';
 import { t } from './i18n.ts';
 import { emit } from './events.ts';
 import { getSettings } from './store.ts';
-import { instructions, runTool, TOOL_NAMESPACE } from './tools.ts';
-import type { ChatEntry, ChatState, ChatSummary, ModelInfo } from '../shared/types.ts';
+import { instructions, PLAIN_TOOLS, runTool, TOOL_NAMESPACE } from './tools.ts';
+import { PROVIDER_NAMES, type ChatEntry, type ChatState, type ChatSummary, type ModelInfo, type Provider } from '../shared/types.ts';
 
-const API = process.env.STRIMINGAN_OPENAI_API || 'https://api.openai.com/v1';
 const MAX_STEPS = 24;
 /** Tool calls and reasoning older than this many user messages are dropped from the context. */
 const FULL_TURNS = 3;
@@ -86,20 +85,28 @@ class ApiError extends Error {
   }
 }
 
+const STREAM_ERRORS: Record<string, number> = {
+  authentication: 401, payment_required: 402, rate_limit_exceeded: 429, provider_overloaded: 503, provider_unavailable: 503,
+};
+
 function toApiError(status: number, body: any): ApiError {
   const error = body?.error ?? {};
   const detail = error.message ?? body?.detail ?? '';
-  return new ApiError(status, String(error.code ?? ''), String(error.param ?? ''), typeof detail === 'string' ? detail : JSON.stringify(detail));
+  // Inside a stream the status arrives as the code. OpenRouter names the exact kind separately.
+  const inStream = Number(error.code) >= 400 ? Number(error.code) : (STREAM_ERRORS[body?.error_type] ?? status);
+  if (error.metadata?.limit_source) return new ApiError(402, 'spend_limit', '', String(detail));
+  return new ApiError(status === 200 ? inStream : status, String(error.code ?? ''), String(error.param ?? ''), typeof detail === 'string' ? detail : JSON.stringify(detail));
 }
 
-async function authorizedFetch(path: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+async function authorizedFetch({ provider, api, token }: Route, path: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
-    const response = await fetch(API + path, {
+    const response = await fetch(api + path, {
       ...init,
-      headers: { ...init.headers, authorization: `Bearer ${await accessToken(attempt > 0)}` },
+      headers: { ...init.headers, authorization: `Bearer ${await token(attempt > 0)}` },
       ...(signal && { signal }),
     });
-    if (response.status !== 401 || attempt > 0) return response;
+    // Only a session can be renewed, a refused key stays refused.
+    if (response.status !== 401 || attempt > 0 || provider !== 'chatgpt') return response;
     await response.body?.cancel();
   }
 }
@@ -107,14 +114,22 @@ async function authorizedFetch(path: string, init: RequestInit, signal?: AbortSi
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const modelsCache = cached<ModelInfo[]>(3600_000);
 
-/** Models that the user's plan offers, the one OpenAI recommends first. */
-export const models = (): Promise<ModelInfo[]> => modelsCache(authStatus().email ?? '', loadModels);
+/** The models on offer, first the one used until the user chooses. */
+export const models = (via = route()): Promise<ModelInfo[]> =>
+  modelsCache(`${via.provider} ${via.account}`, () => loadModels(via));
 
-async function loadModels(): Promise<ModelInfo[]> {
-  const response = await authorizedFetch('/models', {}, AbortSignal.timeout(20_000));
-  const body = (await response.json().catch(() => null)) as { models?: any[] } | null;
-  if (!response.ok || !body?.models) throw friendly(toApiError(response.status, body));
-  return body.models
+async function loadModels(via: Route): Promise<ModelInfo[]> {
+  const path = via.provider === 'openrouter' ? '/models?supported_parameters=tools' : '/models';
+  const response = await authorizedFetch(via, path, {}, AbortSignal.timeout(20_000));
+  const body = (await response.json().catch(() => null)) as { models?: any[]; data?: any[] } | null;
+  const list = via.provider === 'chatgpt' ? body?.models : body?.data;
+  if (!response.ok || !list) throw friendly(toApiError(response.status, body), via.provider);
+  if (via.provider === 'chatgpt') return planModels(list);
+  return balancedFirst(via.provider === 'openai' ? openAiModels(list) : openRouterModels(list));
+}
+
+const planModels = (list: any[]): ModelInfo[] =>
+  list
     .filter((m) => m.visibility === 'list')
     .map((m) => ({
       id: String(m.slug),
@@ -124,12 +139,54 @@ async function loadModels(): Promise<ModelInfo[]> {
         .filter((effort: string) => EFFORTS.includes(effort)),
       defaultEffort: typeof m.default_reasoning_level === 'string' ? m.default_reasoning_level : null,
     }));
+
+/** The API lists every model of the account by id only, with those for sound, images and embeddings among them. */
+const OTHER_USE = /audio|realtime|image|transcribe|tts|search|codex|cyber|chat|\d{4}-\d\d-\d\d/;
+
+export const openAiModels = (list: any[]): ModelInfo[] =>
+  list
+    .map((m) => String(m.id))
+    .filter((id) => Number(/^gpt-(\d+)/.exec(id)?.[1]) >= 5 && !OTHER_USE.test(id))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+    .map((id) => ({
+      id,
+      name: id.replace(/^gpt/, 'GPT').replace(/-([a-z])/g, (_, letter: string) => ` ${letter.toUpperCase()}`),
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+    }));
+
+export const openRouterModels = (list: any[]): ModelInfo[] =>
+  list
+    .filter((m) =>
+      (!m.endpoints || m.endpoints.includes('/api/v1/responses')) &&
+      String(m.architecture?.output_modalities ?? 'text') === 'text' &&
+      !/:(?!free$)/.test(m.id)) // Variants such as :batch answer hours later.
+    .map((m) => {
+      const [, group = '', name = ''] = /^(.+?): (.+)$/.exec(String(m.name)) ?? ['', String(m.id).split('/')[0], String(m.name ?? m.id)];
+      return {
+        id: String(m.id),
+        name,
+        group,
+        efforts: EFFORTS.filter((effort) => m.reasoning?.supported_efforts?.includes(effort)),
+        defaultEffort: typeof m.reasoning?.default_effort === 'string' ? m.reasoning.default_effort : null,
+      };
+    })
+    // Stable, so each company's models stay in OpenRouter's order: the newest first.
+    .sort((a, b) => a.group.localeCompare(b.group, 'en'));
+
+/** With a key every answer costs money, so the default is OpenAI's middle line and not simply the first model. */
+const BALANCED = /^(?:openai\/)?gpt-(\d+(?:\.\d+)?)-sol$/;
+
+function balancedFirst(list: ModelInfo[]): ModelInfo[] {
+  const version = (m: ModelInfo) => Number(BALANCED.exec(m.id)?.[1] ?? -1);
+  const best = list.reduce<ModelInfo | null>((top, m) => (version(m) > (top ? version(top) : -1) ? m : top), null);
+  return best ? [best, ...list.filter((m) => m !== best)] : list;
 }
 
-/** The chosen model, or the recommended one if none was chosen or the plan no longer has it. */
-async function pickModel(): Promise<string> {
+/** The chosen model, or the default one if none was chosen or it is no longer offered. */
+async function pickModel(via: Route): Promise<string> {
   const { model } = getSettings();
-  const available = await models().catch((error) => {
+  const available = await models(via).catch((error) => {
     if (model) return [];
     throw error;
   });
@@ -152,13 +209,36 @@ export async function* sseEvents(body: AsyncIterable<Uint8Array>): AsyncGenerato
   }
 }
 
-/** Optional request features, switched off for the session if the plan route rejects them. */
-const features = { web_search: true, reasoning: true, include: true };
+const FEATURES = ['web_search', 'reasoning', 'include'] as const;
+/** Optional request features that a model rejected, left out until the app restarts. */
+const rejected = new Map<string, Set<string>>();
 
-async function respond(run: Run, model: string, system: string): Promise<Item[]> {
+function toolsFor(provider: Provider, webSearch: boolean): object[] {
+  const own = provider === 'chatgpt' ? [TOOL_NAMESPACE] : PLAIN_TOOLS;
+  return webSearch ? [...own, { type: provider === 'openrouter' ? 'openrouter:web_search' : 'web_search' }] : own;
+}
+
+/** A chat may have started with another provider, and each one takes slightly different items back. */
+export function outgoing(history: Item[], provider: Provider): Item[] {
+  return history.flatMap((item, i): Item[] => {
+    if (item.type === 'function_call') {
+      const { namespace: _, ...call } = item;
+      return [provider === 'chatgpt' ? { ...call, namespace: TOOL_NAMESPACE.name } : call];
+    }
+    if (provider !== 'openrouter') return [item];
+    if (item.type === 'web_search_call') return [];
+    if (item.type === 'message' && item.role === 'assistant')
+      return [{ ...item, id: `msg_${i}`, status: 'completed', content: item.content.map((c: Item) => ({ ...c, annotations: [] })) }];
+    return [item];
+  });
+}
+
+async function respond(run: Run, via: Route, model: string, system: string): Promise<Item[]> {
+  const without = rejected.get(`${via.provider} ${model}`);
   const { effort } = getSettings();
   const chat = run.chat.id;
   const response = await authorizedFetch(
+    via,
     '/responses',
     {
       method: 'POST',
@@ -166,10 +246,12 @@ async function respond(run: Run, model: string, system: string): Promise<Item[]>
       body: JSON.stringify({
         model,
         instructions: system,
-        input: trimHistory(run.chat.history),
-        tools: [TOOL_NAMESPACE, ...(features.web_search ? [{ type: 'web_search' }] : [])],
-        ...(features.reasoning && effort && { reasoning: { effort } }),
-        ...(features.include && { include: ['reasoning.encrypted_content'] }),
+        input: outgoing(trimHistory(run.chat.history), via.provider),
+        tools: toolsFor(via.provider, !without?.has('web_search')),
+        ...(!without?.has('reasoning') && effort && { reasoning: { effort } }),
+        // OpenRouter sets aside credit for the longest possible answer, which small balances cannot cover.
+        ...(via.provider === 'openrouter' && { max_output_tokens: 16_000 }),
+        ...(!without?.has('include') && { include: ['reasoning.encrypted_content'] }),
         store: false,
         stream: true,
       }),
@@ -188,7 +270,7 @@ async function respond(run: Run, model: string, system: string): Promise<Item[]>
         emit({ type: 'delta', chat, text: event.delta });
         break;
       case 'response.output_item.added':
-        if (event.item?.type === 'web_search_call') {
+        if (/web_search/.test(event.item?.type)) {
           run.status = t().doing.web;
           emit({ type: 'status', chat, text: run.status });
         }
@@ -213,7 +295,9 @@ const isReasoning = (item: Item) => item.type === 'reasoning';
 
 /** Retries without the feature named in an "unsupported" error, once per feature. */
 async function respondWithFallback(...args: Parameters<typeof respond>): Promise<Item[]> {
-  const { chat } = args[0];
+  const [{ chat }, { provider }, model] = args;
+  const without = rejected.get(`${provider} ${model}`) ?? new Set();
+  rejected.set(`${provider} ${model}`, without);
   for (;;) {
     try {
       return await respond(...args);
@@ -225,18 +309,18 @@ async function respondWithFallback(...args: Parameters<typeof respond>): Promise
         chat.history = chat.history.filter((item) => !isReasoning(item));
         continue;
       }
-      const culprit = (Object.keys(features) as (keyof typeof features)[]).find(
-        (feature) => features[feature] && (about.includes(feature) || (feature === 'web_search' && /^tools/.test(error.param))),
+      const culprit = FEATURES.find(
+        (feature) => !without.has(feature) && (about.includes(feature) || (feature === 'web_search' && /^tools/.test(error.param))),
       );
       if (!culprit) throw error;
       console.error(`Responses API rejected "${culprit}", continuing without it:`, error.message);
-      features[culprit] = false;
+      without.add(culprit);
     }
   }
 }
 
 /** Server-side ids are meaningless with store: false, so only the content is sent back. */
-export function forReplay(item: Item): Item[] {
+export function forReplay(item: Item, provider: Provider = 'chatgpt'): Item[] {
   switch (item.type) {
     case 'message':
       return [{
@@ -247,6 +331,8 @@ export function forReplay(item: Item): Item[] {
     case 'function_call':
       return [{ type: 'function_call', call_id: item.call_id, name: item.name, arguments: item.arguments, ...(item.namespace && { namespace: item.namespace }) }];
     case 'reasoning':
+      // Its form depends on whose model it is; OpenRouter wants it back unchanged.
+      if (provider === 'openrouter') return [item];
       return item.encrypted_content ? [{ type: 'reasoning', summary: item.summary ?? [], encrypted_content: item.encrypted_content }] : [];
     case 'web_search_call':
       return item.action ? [{ type: 'web_search_call', status: item.status ?? 'completed', action: item.action }] : [];
@@ -262,25 +348,30 @@ export function trimHistory(history: Item[]): Item[] {
   return history.filter((item, i) => i >= fullFrom || (i >= messagesFrom && item.type === 'message'));
 }
 
-const USAGE_CODES = ['subscription_sharing_usage_limit_exceeded'];
+const PLAN_LIMIT = 'subscription_sharing_usage_limit_exceeded';
+const NO_CREDIT = /insufficient_quota|credit_balance|(spend|usage)_limit/;
 
-function friendly(error: unknown): UserError {
+function friendly(error: unknown, provider: Provider): UserError {
   if (error instanceof UserError) return error;
+  const who = PROVIDER_NAMES[provider];
+  const { errors } = t();
   if (!(error instanceof ApiError)) {
     console.error('Assistant:', error);
-    return new UserError(t().errors.openaiInterrupted, 502);
+    return new UserError(errors.interrupted(who), 502);
   }
-  console.error('OpenAI error', error.status, error.code, error.param, error.message);
-  if (USAGE_CODES.includes(error.code) || error.status === 429)
-    return new UserError(t().errors.openaiLimit, 429);
-  if (error.code === 'subscription_sharing_user_not_eligible')
-    return new UserError(t().errors.openaiPlan, 403);
-  if (/unavailable/.test(error.code) || error.status === 503)
-    return new UserError(t().errors.openaiDown, 503);
-  if (error.status === 401) return new UserError(t().errors.openaiSignIn, 401);
-  if (error.code === 'incomplete' || error.code === 'interrupted')
-    return new UserError(t().errors.answerCut, 502);
-  return new UserError(t().errors.openaiRefused(error.message || error.code || error.status), 502);
+  const { status, code } = error;
+  console.error(who, 'error', status, code, error.param, status === 401 ? '' : error.message);
+  if (provider === 'chatgpt') {
+    if (code === PLAN_LIMIT || status === 429) return new UserError(errors.openaiLimit, 429);
+    if (code === 'subscription_sharing_user_not_eligible') return new UserError(errors.openaiPlan, 403);
+    if (status === 401) return new UserError(errors.openaiSignIn, 401);
+  }
+  if (status === 401) return new UserError(errors.badKey(who), 401);
+  if (status === 402 || NO_CREDIT.test(code)) return new UserError(errors.outOfCredit(who), 402);
+  if (status === 429) return new UserError(errors.rateLimited(who), 503);
+  if (/unavailable/.test(code) || [502, 503, 529].includes(status)) return new UserError(errors.down(who), 503);
+  if (code === 'incomplete' || code === 'interrupted') return new UserError(errors.answerCut, 502);
+  return new UserError(errors.refused(who, error.message || code || status), 502);
 }
 
 // --- One user turn ---------------------------------------------------------------------------
@@ -288,7 +379,8 @@ function friendly(error: unknown): UserError {
 export function sendMessage(text: string, onScreen: string): void {
   const chat = current();
   if (runs.has(chat.id)) throw new UserError(t().errors.stillAnswering, 409);
-  if (!authStatus().connected) throw new UserError(t().errors.connectFirst, 401);
+  if (!connection().connected) throw new UserError(t().errors.connectFirst, 401);
+  const via = route();
   const run: Run = { chat, abort: new AbortController(), text: '', status: '' };
   runs.set(chat.id, run);
   chat.entries.push({ role: 'user', text });
@@ -297,7 +389,7 @@ export function sendMessage(text: string, onScreen: string): void {
   rememberOpen(chat.id);
   publish(chat);
   // The request returns right away; progress reaches the page through the event stream.
-  void turn(run, onScreen)
+  void turn(run, via, onScreen)
     .catch((error) => {
       if (run.abort.signal.aborted) {
         if (run.text.trim()) {
@@ -306,8 +398,8 @@ export function sendMessage(text: string, onScreen: string): void {
         }
         return;
       }
-      const shown = friendly(error);
-      chat.entries.push({ role: 'error', text: shown.message, ...(shown.status === 429 && { usage: true }) });
+      const shown = friendly(error, via.provider);
+      chat.entries.push({ role: 'error', text: shown.message, ...([402, 429].includes(shown.status) && { usage: via.provider }) });
     })
     .finally(() => {
       if (runs.get(chat.id) !== run) return; // The chat was deleted meanwhile.
@@ -318,17 +410,18 @@ export function sendMessage(text: string, onScreen: string): void {
     });
 }
 
-async function turn(run: Run, onScreen: string): Promise<void> {
+async function turn(run: Run, via: Route, onScreen: string): Promise<void> {
   const { chat } = run;
   const { signal } = run.abort;
-  const [system, model] = await Promise.all([instructions(onScreen), pickModel()]);
+  const [system, model] = await Promise.all([instructions(onScreen), pickModel(via)]);
   signal.throwIfAborted();
   // One model cannot use another one's hidden reasoning.
-  if (chat.model !== model) chat.history = chat.history.filter((item) => !isReasoning(item));
-  chat.model = model;
+  const source = via.provider === 'chatgpt' ? model : `${via.provider} ${model}`;
+  if (chat.model !== source) chat.history = chat.history.filter((item) => !isReasoning(item));
+  chat.model = source;
 
   for (let step = 0; step < MAX_STEPS; step++) {
-    const output = await respondWithFallback(run, model, system);
+    const output = await respondWithFallback(run, via, model, system);
     signal.throwIfAborted();
     run.text = '';
     run.status = '';
@@ -354,7 +447,7 @@ async function turn(run: Run, onScreen: string): Promise<void> {
       }),
     );
     // Calls and their results are stored together, so an interrupted turn never leaves a call unanswered.
-    chat.history.push(...output.flatMap(forReplay), ...results.map((r) => r.output));
+    chat.history.push(...output.flatMap((item) => forReplay(item, via.provider)), ...results.map((r) => r.output));
     chat.entries.push(...results.flatMap((r) => (r.entry ? [r.entry] : [])));
     signal.throwIfAborted();
     if (!calls.length) return;

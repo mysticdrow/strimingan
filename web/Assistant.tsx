@@ -4,9 +4,18 @@ import { t, when } from './i18n.ts';
 import { Markdown } from './markdown.tsx';
 import { go } from './route.ts';
 import { useStore } from './state.tsx';
-import type { ChatEntry, ChatSummary, ModelInfo } from '../shared/types.ts';
+import { PROVIDER_NAMES, type ChatEntry, type ChatSummary, type ModelInfo, type Provider } from '../shared/types.ts';
 
-const USAGE = 'https://chatgpt.com/settings/usage';
+const USAGE: Record<Provider, string> = {
+  chatgpt: 'https://chatgpt.com/settings/usage',
+  openai: 'https://platform.openai.com/usage',
+  openrouter: 'https://openrouter.ai/settings/keys',
+};
+
+/** Where a provider shows and limits the usage. */
+export function UsageLink({ provider, className }: { provider: Provider; className?: string }) {
+  return <a className={className} href={USAGE[provider]} target="_blank" rel="noreferrer">{provider === 'chatgpt' ? t.manageLimit : t.usageAndKeys}</a>;
+}
 
 export function Assistant() {
   const { auth, chat, ask, act, setAssistantOpen } = useStore();
@@ -73,7 +82,7 @@ export function Assistant() {
                 <button className="button primary" disabled={!text.trim()}>{t.send}</button>
               )}
               <ModelPicker compact />
-              <p className="muted small">{t.usingPlan} <a href={USAGE} target="_blank" rel="noreferrer">{t.manageLimit}</a></p>
+              <p className="muted small">{auth.provider === 'chatgpt' ? t.usingPlan : t.payingFor(PROVIDER_NAMES[auth.provider])} <UsageLink provider={auth.provider} /></p>
             </form>
           )}
         </>
@@ -170,14 +179,15 @@ function Entry({ entry }: { entry: ChatEntry }) {
       return (
         <div className="failure" role="alert">
           <p>{entry.text}</p>
-          {entry.usage && <a className="button" href={USAGE} target="_blank" rel="noreferrer">{t.manageLimit}</a>}
+          {entry.usage && <UsageLink provider={entry.usage === true ? 'chatgpt' : entry.usage} className="button" />}
         </div>
       );
   }
 }
 
 export function Connect() {
-  const { auth } = useStore();
+  const { auth, act } = useStore();
+  const [key, setKey] = useState('');
   return (
     <div className="connect">
       {auth.planDenied ? (
@@ -186,6 +196,12 @@ export function Connect() {
         <p>{t.connectText}</p>
       )}
       <a className="chatgpt-button" href="/api/login" data-oai-siwc-button="">{t.continueWithChatGPT}</a>
+      <p>{t.payPerUse}</p>
+      <a className="button" href="/api/login/openrouter">{t.connectOpenRouter}</a>
+      <form className="key-form" onSubmit={(e) => (e.preventDefault(), void act(() => api('PUT', '/key', { key })))}>
+        <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={t.apiKey} aria-label={t.apiKey} />
+        <button className="button" disabled={!key.trim()}>{t.saveKey}</button>
+      </form>
       <p className="muted small">{t.whatIsSent}</p>
     </div>
   );
@@ -197,8 +213,9 @@ export function ModelPicker({ compact }: { compact?: boolean }) {
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
+    setError('');
     if (auth.connected) api<ModelInfo[]>('GET', '/models').then(setModels, (failure: Error) => setError(failure.message));
-  }, [auth.connected, auth.email]);
+  }, [auth.connected, auth.provider, auth.email]);
   if (error || !models) return <p className="muted small">{error || t.loadingModels}</p>;
   const model = models.find((m) => m.id === settings.model) ?? models[0];
   if (!model) return null;
@@ -208,7 +225,10 @@ export function ModelPicker({ compact }: { compact?: boolean }) {
       <label className="field">
         <span>{t.model}</span>
         <select value={model.id} onChange={(e) => void act(() => api('PUT', '/settings', { model: e.target.value, effort: null }))}>
-          {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          {[...Map.groupBy(models, (m) => m.group)].map(([group, own]) => {
+            const options = own.map((m) => <option key={m.id} value={m.id}>{m.name}</option>);
+            return group ? <optgroup key={group} label={group}>{options}</optgroup> : options;
+          })}
         </select>
       </label>
       {model.efforts.length > 0 && (

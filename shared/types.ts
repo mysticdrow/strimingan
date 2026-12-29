@@ -144,8 +144,14 @@ export interface PublicSettings {
   dataDir: string;
 }
 
+export type Provider = 'chatgpt' | 'openai' | 'openrouter';
+
+/** The company that receives the messages, as named in texts. */
+export const PROVIDER_NAMES: Record<Provider, string> = { chatgpt: 'OpenAI', openai: 'OpenAI', openrouter: 'OpenRouter' };
+
 export interface AuthStatus {
   connected: boolean;
+  provider: Provider;
   /** Signed in, but without permission to spend the ChatGPT plan. */
   planDenied: boolean;
   email: string | null;
@@ -184,7 +190,8 @@ export type ChatEntry =
   | { role: 'user'; text: string }
   | { role: 'assistant'; text: string }
   | { role: 'action'; text: string; list?: string }
-  | { role: 'error'; text: string; usage?: boolean };
+  /** usage: whose limit or credit ran out; true in chats from before API keys, meaning ChatGPT. */
+  | { role: 'error'; text: string; usage?: Provider | true };
 
 export interface ChatState {
   id: string;
@@ -206,7 +213,9 @@ export interface ModelInfo {
   id: string;
   name: string;
   efforts: string[];
-  /** Used when the user has not chosen one; null if OpenAI does not say. */
+  /** Whose model it is, for providers that offer many. */
+  group?: string;
+  /** Used when the user has not chosen one; null if the provider does not say. */
   defaultEffort: string | null;
 }
 

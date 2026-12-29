@@ -28,7 +28,7 @@ export function App() {
   useEffect(() => {
     if (!loginResult) return;
     setAssistantOpen(true);
-    if (loginResult !== 'ok') notify(loginResult);
+    if (loginResult !== 'ok' && loginResult !== 'openrouter') notify(loginResult);
   }, [notify, setAssistantOpen]);
 
   useEffect(() => {

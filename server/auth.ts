@@ -53,7 +53,7 @@ function save(next: Account): void {
 export function authStatus(): AuthStatus {
   const { tokens, email } = load();
   const allowed = Boolean(tokens?.scopes.includes(PLAN_SCOPE));
-  return { connected: Boolean(tokens) && allowed, planDenied: Boolean(tokens) && !allowed, email: tokens ? email : null };
+  return { connected: Boolean(tokens) && allowed, provider: 'chatgpt', planDenied: Boolean(tokens) && !allowed, email: tokens ? email : null };
 }
 
 // --- Authorization code flow with PKCE --------------------------------------------------

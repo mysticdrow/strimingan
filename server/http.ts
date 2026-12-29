@@ -2,7 +2,8 @@ import { createReadStream, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { chats, chatState, deleteChat, models, openChat, sendMessage, startChat, stopChat } from './assistant.ts';
-import { authStatus, finishLogin, logout, startLogin } from './auth.ts';
+import { finishLogin, logout, startLogin } from './auth.ts';
+import { connectKey, connection, finishOpenRouter, forgetKey, startOpenRouter } from './connection.ts';
 import { UserError } from './errors.ts';
 import { t } from './i18n.ts';
 import { emit, subscribe } from './events.ts';
@@ -14,7 +15,7 @@ import {
 } from './store.ts';
 import { cleanFilters, searchContext } from './tools.ts';
 import { trailersFor, trailersOf } from './trailers.ts';
-import type { AppState } from '../shared/types.ts';
+import { PROVIDER_NAMES, type AppState } from '../shared/types.ts';
 
 const DIST = join(import.meta.dirname, '..', 'dist');
 const MIME: Record<string, string> = {
@@ -50,7 +51,7 @@ async function state(): Promise<AppState> {
     genres,
     ratings: getRatings(),
     lists: getLists(),
-    auth: authStatus(),
+    auth: connection(),
   };
 }
 
@@ -105,7 +106,9 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ['POST', /^\/api\/chats$/, startChat],
   ['POST', /^\/api\/chats\/([\w-]+)\/open$/, ({ params }) => openChat(params[0]!)],
   ['DELETE', /^\/api\/chats\/([\w-]+)$/, ({ params }) => (deleteChat(params[0]!), { ok: true })],
-  ['GET', /^\/api\/models$/, models],
+  ['GET', /^\/api\/models$/, () => models()],
+  ['PUT', /^\/api\/key$/, changing(({ body }) => connectKey(body.key))],
+  ['DELETE', /^\/api\/key$/, changing(forgetKey)],
   ['POST', /^\/api\/logout$/, changing(async () => ({ revoked: await logout() }))],
 ];
 
@@ -180,16 +183,24 @@ export function createApp(port: number): { server: Server; lastRequest: () => nu
         response.writeHead(302, { location: redirect, 'cache-control': 'no-store' }).end();
         return;
       }
-      if (url.pathname === '/auth/callback' && method === 'GET') {
-        let result = 'login=ok';
+      if (url.pathname === '/api/login/openrouter' && method === 'GET') {
+        // OpenRouter documents local callbacks for the name localhost only.
+        response.writeHead(302, { location: startOpenRouter(`http://localhost:${port}/auth/openrouter`), 'cache-control': 'no-store' }).end();
+        return;
+      }
+      const openRouter = url.pathname === '/auth/openrouter';
+      if ((openRouter || url.pathname === '/auth/callback') && method === 'GET') {
+        let result = openRouter ? 'openrouter' : 'ok';
         try {
-          await finishLogin(url.searchParams);
+          await (openRouter ? finishOpenRouter : finishLogin)(url.searchParams);
+          if (!openRouter) forgetKey();
         } catch (error) {
           console.error('Sign-in failed:', (error as Error).message);
-          result = `login=${encodeURIComponent(error instanceof UserError ? error.message : t().errors.signInFailed)}`;
+          result = error instanceof UserError ? error.message : t().errors.signInFailed(PROVIDER_NAMES[openRouter ? 'openrouter' : 'chatgpt']);
         }
         emit({ type: 'state' });
-        response.writeHead(302, { location: `/?${result}`, 'cache-control': 'no-store' }).end();
+        // Back to the usual address, because the browser keeps the look of the app for each one separately.
+        response.writeHead(302, { location: `${openRouter ? origin : ''}/?login=${encodeURIComponent(result)}`, 'cache-control': 'no-store' }).end();
         return;
       }
 

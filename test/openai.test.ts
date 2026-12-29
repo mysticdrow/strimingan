@@ -183,7 +183,7 @@ test('first sign-in registers the app, later ones reuse the issued client', asyn
   assert.equal(first.authorize.searchParams.get('client_id'), 'dynamic_agent_client');
   assert.match(first.authorize.searchParams.get('ext_agent_host_id')!, /^urn:uuid:/);
   assert.equal(tokenCalls.at(-1)!.get('client_id'), 'oaiapp_1');
-  assert.deepEqual((await call('GET', '/api/state')).body.auth, { connected: true, planDenied: false, email: 'x@example.com' });
+  assert.deepEqual((await call('GET', '/api/state')).body.auth, { connected: true, provider: 'chatgpt', planDenied: false, email: 'x@example.com' });
   assertPrivate(join(dir, 'config', 'openai.json'));
 
   const second = await signIn();
@@ -244,7 +244,7 @@ test('a usage limit is explained with a link to usage settings', async () => {
   script = [[{ type: 'response.failed', response: { error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'x' } } }]];
   const last = (await ask('Hej')).at(-1);
   assert.equal(last.role, 'error');
-  assert.equal(last.usage, true);
+  assert.equal(last.usage, 'chatgpt');
 });
 
 test('an earlier chat can be reopened, continued with its context, and deleted', async () => {
