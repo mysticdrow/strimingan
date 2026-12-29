@@ -1,6 +1,9 @@
 <div align="center">
 
-<h1><img src="public/icon.svg" width="64" align="absmiddle" alt="">&nbsp; Strimingan</h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img src="docs/logo-light.svg" width="440" alt="Strimingan">
+</picture>
 
 **Find films and series. Filter by platform, rating, genre and year.**<br>
 Optional recommendation assistant that uses your own AI account.
