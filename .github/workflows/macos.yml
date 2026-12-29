@@ -1,0 +1,22 @@
+# Apart from the other systems: GitHub often has no free macOS machine and then
+# cancels the job, which would mark a change as failed without testing it.
+name: test on macOS
+on:
+  schedule:
+    - cron: '20 4 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
