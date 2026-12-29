@@ -31,6 +31,11 @@ for part in server shared dist; do
 done
 cp "$source_dir/package.json" "$app_dir/"
 
+# GNOME remembers an icon by its path, so a changed icon gets a new name.
+rm -f "$app_dir"/icon-*.svg
+icon="$app_dir/icon-$(cksum < "$source_dir/dist/icon.svg" | cut -d' ' -f1).svg"
+cp "$source_dir/dist/icon.svg" "$icon"
+
 # systemd keeps the port open and starts the app on the first visit; the app exits when idle.
 cat > "$units/strimingan.socket" <<EOF
 [Unit]
@@ -59,7 +64,7 @@ Comment=Films and series on your services, with IMDb scores and an assistant
 Comment[es]=Películas y series de tus plataformas, con notas de IMDb y un asistente
 Comment[pl]=Filmy i seriale z Twoich platform, z ocenami IMDb i asystentem
 Exec=xdg-open http://127.0.0.1:$port/
-Icon=$app_dir/dist/icon.svg
+Icon=$icon
 Categories=AudioVideo;Video;
 Keywords=film;movie;series;serial;netflix;imdb;
 EOF
