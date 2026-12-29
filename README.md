@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="public/icon.svg" width="120" alt="">
-
-# Strimingan
+<h1><img src="public/icon.svg" width="64" align="absmiddle" alt="">&nbsp; Strimingan</h1>
 
 **Find films and series. Filter by platform, rating, genre and year.**<br>
 Optional recommendation assistant that uses your own AI account.
